@@ -1,0 +1,104 @@
+
+name: ARTEX WebUI
+
+on:
+  workflow_dispatch:
+
+jobs:
+  run-artex:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout ARTEX
+        uses: actions/checkout@v4
+        with:
+          repository: BaaRai/ARTEX
+          ref: main
+          path: ARTEX
+
+      - name: Generate environment
+        working-directory: ARTEX
+        run: |
+          cat > .env <<EOF
+          ARTEX_BIND_ADDR=127.0.0.1
+          POSTGRES_USER=artex
+          POSTGRES_PASSWORD=$(openssl rand -hex 24)
+          POSTGRES_DB=artex
+          ARTEX_RUNNER_TOKEN=$(openssl rand -hex 32)
+          ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY}
+          OPENAI_API_KEY=${OPENAI_API_KEY}
+          EOF
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+
+      - name: Build ARTEX
+        working-directory: ARTEX
+        run: |
+          docker compose build artex artex-runner
+          docker compose --profile build-only build artex-worker artex-egress-proxy
+
+      - name: Start ARTEX
+        working-directory: ARTEX
+        run: |
+          docker compose up -d
+
+          echo "Waiting for ARTEX..."
+
+          for i in {1..60}; do
+            if curl -fsS http://127.0.0.1:8787/api/health; then
+              echo "ARTEX is ready!"
+              exit 0
+            fi
+            sleep 5
+          done
+
+          echo "ARTEX failed to start."
+          docker compose logs --tail=100
+          exit 1
+
+      - name: Install Cloudflared
+        run: |
+          curl -L \
+            https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 \
+            -o cloudflared
+
+          chmod +x cloudflared
+
+      - name: Start Cloudflare Tunnel
+        working-directory: ARTEX
+        run: |
+          # Start the tunnel
+          nohup ../cloudflared tunnel \
+            --url http://127.0.0.1:8787 \
+            --no-autoupdate > ../tunnel.log 2>&1 &
+
+          echo "Waiting for tunnel URL..."
+
+          for i in {1..30}; do
+            URL=$(grep -oE 'https://[-a-zA-Z0-9]+\.trycloudflare\.com' ../tunnel.log | head -n 1)
+
+            if [ -n "$URL" ]; then
+              echo "=================================="
+              echo "ARTEX is available at:"
+              echo "$URL"
+              echo "=================================="
+              break
+            fi
+
+            sleep 2
+          done
+
+          if [ -z "$URL" ]; then
+            echo "Tunnel failed to start:"
+            cat ../tunnel.log
+            exit 1
+          fi
+
+          # Display the initial setup token
+          echo "ARTEX setup information:"
+          docker compose logs artex | grep -i "setup token" || true
+
+          echo "Keeping ARTEX online for 30 minutes..."
+          sleep 1800
