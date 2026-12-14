@@ -7,7 +7,7 @@ on:
 jobs:
   run-artex:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 120
 
     steps:
       - name: Checkout ARTEX
@@ -100,5 +100,5 @@ jobs:
           echo "ARTEX setup information:"
           docker compose logs artex | grep -i "setup token" || true
 
-          echo "Keeping ARTEX online for 30 minutes..."
-          sleep 1800
+          echo "Keeping ARTEX online for 2 hours..."
+          sleep 7200
